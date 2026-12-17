@@ -2,8 +2,10 @@ package schnorrkel
 
 import (
 	"encoding/hex"
+	"sync"
 	"testing"
 
+	"github.com/gtank/merlin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -89,6 +91,103 @@ func TestPublicKey_Decode(t *testing.T) {
 	pubcmp := pub.Encode()
 	expcmp := expected.Encode()
 	require.Equal(t, expcmp[:], pubcmp[:])
+}
+
+func TestPublicKey_Decode_ReusedKey(t *testing.T) {
+	_, pub, err := GenerateKeypair()
+	require.NoError(t, err)
+	original := pub.Encode()
+
+	priv2, pub2, err := GenerateKeypair()
+	require.NoError(t, err)
+	expected := pub2.Encode()
+
+	require.NoError(t, pub.Decode(expected))
+	require.Equal(t, expected, pub.Encode())
+	require.NotEqual(t, original, pub.Encode())
+
+	sig, err := priv2.Sign(merlin.NewTranscript("hello"))
+	require.NoError(t, err)
+	ok, err := pub.Verify(sig, merlin.NewTranscript("hello"))
+	require.NoError(t, err)
+	require.True(t, ok)
+}
+
+func TestPublicKey_Decode_InvalidLeavesKeyUnchanged(t *testing.T) {
+	_, pub, err := GenerateKeypair()
+	require.NoError(t, err)
+	expected := pub.Encode()
+
+	invalid := [PublicKeySize]byte{}
+	for i := range invalid {
+		invalid[i] = 0xff
+	}
+
+	require.Error(t, pub.Decode(invalid))
+	require.Equal(t, expected, pub.Encode())
+	require.Equal(t, expected[:], pub.key.Encode(nil))
+}
+
+// Using a key that was never set, including after a failed Decode, must return an error and not panic.
+func TestPublicKey_Unset(t *testing.T) {
+	invalid := [PublicKeySize]byte{}
+	for i := range invalid {
+		invalid[i] = 0xff
+	}
+	failedDecode := &PublicKey{}
+	require.Error(t, failedDecode.Decode(invalid))
+
+	priv, pub, err := GenerateKeypair()
+	require.NoError(t, err)
+	sig, err := priv.Sign(merlin.NewTranscript("hello"))
+	require.NoError(t, err)
+	inout, proof, err := priv.VrfSign(merlin.NewTranscript("hello"))
+	require.NoError(t, err)
+
+	for name, unset := range map[string]*PublicKey{"zero value": {}, "failed decode": failedDecode} {
+		t.Run(name, func(t *testing.T) {
+			ok, err := unset.Verify(sig, merlin.NewTranscript("hello"))
+			require.ErrorIs(t, err, errPublicKeyNotSet)
+			require.False(t, ok)
+
+			ok, err = unset.VrfVerify(merlin.NewTranscript("hello"), inout.Output(), proof)
+			require.ErrorIs(t, err, errPublicKeyNotSet)
+			require.False(t, ok)
+
+			_, err = inout.Output().AttachInput(unset, merlin.NewTranscript("hello"))
+			require.ErrorIs(t, err, errPublicKeyNotSet)
+
+			_, err = unset.DeriveKey(merlin.NewTranscript("hello"), [ChainCodeLength]byte{})
+			require.ErrorIs(t, err, errPublicKeyNotSet)
+		})
+	}
+
+	ok, err := pub.Verify(&Signature{}, merlin.NewTranscript("hello"))
+	require.ErrorIs(t, err, errSignatureNotSet)
+	require.False(t, ok)
+}
+
+// TestPublicKey_Encode_Concurrent is only meaningful when run with the race detector enabled.
+func TestPublicKey_Encode_Concurrent(t *testing.T) {
+	_, pub, err := GenerateKeypair()
+	require.NoError(t, err)
+	expected := pub.key.Encode(nil)
+
+	const goroutines = 8
+	encoded := make([][PublicKeySize]byte, goroutines)
+	var wg sync.WaitGroup
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			encoded[i] = pub.Encode()
+		}(i)
+	}
+	wg.Wait()
+
+	for _, enc := range encoded {
+		require.Equal(t, expected, enc[:])
+	}
 }
 
 func TestNewPublicKey(t *testing.T) {

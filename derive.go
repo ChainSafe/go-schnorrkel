@@ -216,12 +216,8 @@ func (publicKey *PublicKey) DeriveKey(t *merlin.Transcript, cc [ChainCodeLength]
 	p2 := r255.NewElement()
 	p2.Add(publicKey.key, p1)
 
-	pub := &PublicKey{
-		key: p2,
-	}
-
 	return &ExtendedKey{
-		key:       pub,
+		key:       newPublicKeyFromElement(p2),
 		chaincode: dcc,
 	}, nil
 }
@@ -230,6 +226,10 @@ func (publicKey *PublicKey) DeriveKey(t *merlin.Transcript, cc [ChainCodeLength]
 func (publicKey *PublicKey) DeriveScalarAndChaincode(t *merlin.Transcript, cc [ChainCodeLength]byte) (*r255.Scalar, [ChainCodeLength]byte, error) {
 	if t == nil {
 		return nil, [ChainCodeLength]byte{}, errors.New("transcript provided is nil")
+	}
+
+	if publicKey.key == nil {
+		return nil, [ChainCodeLength]byte{}, errPublicKeyNotSet
 	}
 
 	t.AppendMessage([]byte("chain-code"), cc[:])

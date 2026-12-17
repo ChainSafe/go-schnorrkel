@@ -13,6 +13,8 @@ const SignatureSize = 64
 // ErrSignatureNotMarkedSchnorrkel is returned when attempting to decode a signature that is not marked as schnorrkel
 var ErrSignatureNotMarkedSchnorrkel = errors.New("signature is not marked as a schnorrkel signature")
 
+var errSignatureNotSet = errors.New("signature is not set")
+
 // Signature holds a schnorrkel signature
 type Signature struct {
 	r *r255.Element
@@ -126,12 +128,17 @@ func (publicKey *PublicKey) Verify(s *Signature, t *merlin.Transcript) (bool, er
 		return false, errors.New("signature provided is nil")
 	}
 
+	if !s.isSet() {
+		return false, errSignatureNotSet
+	}
+
 	if t == nil {
 		return false, errors.New("transcript provided is nil")
 	}
 
-	if publicKey.key.Equal(publicKeyAtInfinity) == 1 {
-		return false, ErrPublicKeyAtInfinity
+	err := publicKey.validate()
+	if err != nil {
+		return false, err
 	}
 
 	t.AppendMessage([]byte("proto-name"), []byte("Schnorr-sig"))
@@ -157,6 +164,11 @@ func (kp *Keypair) Verify(s *Signature, t *merlin.Transcript) (bool, error) {
 		return false, errors.New("publicKey is nil")
 	}
 	return kp.publicKey.Verify(s, t)
+}
+
+// isSet returns false if the signature was never set, for example because decoding it failed
+func (s *Signature) isSet() bool {
+	return s.r != nil && s.s != nil
 }
 
 // Decode sets a Signature from bytes

@@ -88,6 +88,10 @@ func (out *VrfOutput) AttachInput(pub *PublicKey, t *merlin.Transcript) (*VrfInO
 		return nil, errors.New("public key provided is nil")
 	}
 
+	if pub.key == nil {
+		return nil, errPublicKeyNotSet
+	}
+
 	if t == nil {
 		return nil, errors.New("transcript provided is nil")
 	}
@@ -268,8 +272,9 @@ func (publicKey *PublicKey) VrfVerify(t *merlin.Transcript, out *VrfOutput, proo
 		return false, errors.New("proof provided is nil")
 	}
 
-	if publicKey.key.Equal(publicKeyAtInfinity) == 1 {
-		return false, ErrPublicKeyAtInfinity
+	err := publicKey.validate()
+	if err != nil {
+		return false, err
 	}
 
 	inout, err := out.AttachInput(publicKey, t)

@@ -23,6 +23,7 @@ const (
 var (
 	publicKeyAtInfinity    = r255.NewElement().ScalarBaseMult(r255.NewScalar())
 	ErrPublicKeyAtInfinity = errors.New("public key is the point at infinity")
+	errPublicKeyNotSet     = errors.New("public key is not set")
 )
 
 // MiniSecretKey is a secret scalar
@@ -38,8 +39,17 @@ type SecretKey struct {
 
 // PublicKey is a field element
 type PublicKey struct {
-	key           *r255.Element
+	key *r255.Element
+	// compressedKey is the encoding of key. It is always set together with key, and never
+	// written by Encode, so that a PublicKey can be shared between goroutines.
 	compressedKey [PublicKeySize]byte
+}
+
+// newPublicKeyFromElement creates a new public key from a group element
+func newPublicKeyFromElement(e *r255.Element) *PublicKey {
+	pub := &PublicKey{key: e}
+	copy(pub.compressedKey[:], e.Encode(nil))
+	return pub
 }
 
 // Keypair consists of a PublicKey and a SecretKey
@@ -127,15 +137,13 @@ func NewSecretKeyFromEd25519Bytes(b [SecretKeySize + 32]byte) *SecretKey {
 
 // NewPublicKey creates a new public key from input bytes
 func NewPublicKey(b [PublicKeySize]byte) (*PublicKey, error) {
-	e := r255.NewElement()
-	err := e.Decode(b[:])
+	pub := &PublicKey{}
+	err := pub.Decode(b)
 	if err != nil {
 		return nil, err
 	}
 
-	return &PublicKey{
-		key: e,
-	}, nil
+	return pub, nil
 }
 
 // NewKeypair creates a new keypair from a public key and secret key
@@ -229,7 +237,7 @@ func (miniSecretKey *MiniSecretKey) Public() *PublicKey {
 		return nil
 	}
 
-	return &PublicKey{key: e.ScalarBaseMult(skey)}
+	return newPublicKeyFromElement(e.ScalarBaseMult(skey))
 }
 
 // Decode creates a SecretKey from the given input
@@ -250,7 +258,7 @@ func (secretKey *SecretKey) Public() (*PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &PublicKey{key: e.ScalarBaseMult(sc)}, nil
+	return newPublicKeyFromElement(e.ScalarBaseMult(sc)), nil
 }
 
 // Keypair returns the keypair corresponding to this SecretKey
@@ -262,20 +270,36 @@ func (secretKey *SecretKey) Keypair() (*Keypair, error) {
 	return NewKeypair(pub, secretKey), nil
 }
 
-// Decode creates a PublicKey from the given input
+// Decode creates a PublicKey from the given input. If the input is not a valid encoding, an error
+// is returned and the PublicKey is left unchanged.
 func (publicKey *PublicKey) Decode(in [PublicKeySize]byte) error {
-	publicKey.key = r255.NewElement()
-	return publicKey.key.Decode(in[:])
+	e := r255.NewElement()
+	err := e.Decode(in[:])
+	if err != nil {
+		return err
+	}
+
+	// ristretto255 only accepts canonical encodings, so the input is the encoding of e
+	publicKey.key = e
+	publicKey.compressedKey = in
+	return nil
+}
+
+// validate returns an error if signatures must not be verified against the public key, which is the
+// case if the key was never set or is the point at infinity
+func (publicKey *PublicKey) validate() error {
+	if publicKey.key == nil {
+		return errPublicKeyNotSet
+	}
+
+	if publicKey.key.Equal(publicKeyAtInfinity) == 1 {
+		return ErrPublicKeyAtInfinity
+	}
+
+	return nil
 }
 
 // Encode returns the encoded point underlying the public key
 func (publicKey *PublicKey) Encode() [PublicKeySize]byte {
-	if publicKey.compressedKey != [PublicKeySize]byte{} {
-		return publicKey.compressedKey
-	}
-	b := publicKey.key.Encode([]byte{})
-	enc := [PublicKeySize]byte{}
-	copy(enc[:], b)
-	publicKey.compressedKey = enc
-	return enc
+	return publicKey.compressedKey
 }
